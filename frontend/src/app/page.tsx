@@ -194,11 +194,11 @@ export default function HomePage() {
           <div>
             <div className="flex items-center gap-3 mb-8">
               <div className="w-11 h-11 rounded-2xl bg-[#2F5233] text-[#FAF7F0] flex items-center justify-center font-black text-lg shadow-md">
-                TT
+                VTT
               </div>
               <div>
                 <h1 className="text-lg font-extrabold text-[#1E2E22] leading-tight">
-                  RallyClub
+                  Volvo Table Tennis Championship
                 </h1>
                 <p className="text-xs font-semibold text-[#5C6F60]">
                   Daily Doubles League
