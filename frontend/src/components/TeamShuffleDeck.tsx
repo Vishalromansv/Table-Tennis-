@@ -11,6 +11,7 @@ interface TeamShuffleDeckProps {
   isShuffling: boolean;
   isAdmin: boolean;
   sessionStatus: string;
+  isRotatingOdd?: boolean;
   busy: boolean;
   onReshuffle: () => void;
   onConfirmSchedule: () => void;
@@ -28,6 +29,7 @@ export function TeamShuffleDeck({
   isShuffling,
   isAdmin,
   sessionStatus,
+  isRotatingOdd = false,
   busy,
   onReshuffle,
   onConfirmSchedule,
@@ -47,7 +49,9 @@ export function TeamShuffleDeck({
             </h2>
           </div>
           <p className="text-xs sm:text-sm text-[#5C6F60] mt-1">
-            Balanced random pairs minimizing repeat teammates.
+            {isRotatingOdd
+              ? "Rotating doubles for odd player count — every player gets 4 equal matches."
+              : "Balanced random pairs minimizing repeat teammates."}
           </p>
         </div>
 

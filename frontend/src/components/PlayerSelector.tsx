@@ -32,8 +32,8 @@ export function PlayerSelector({
   const activePlayers = players.filter((p) => p.is_active);
   const canEditSelection =
     isAdmin && (sessionStatus === "draft" || sessionStatus === "teams_generated");
-  const isValidDoublesCount =
-    selectedIds.length >= 4 && selectedIds.length % 2 === 0;
+  const isValidDoublesCount = selectedIds.length >= 4;
+  const isOddCount = selectedIds.length >= 5 && selectedIds.length % 2 === 1;
 
   return (
     <div className="clay-card p-5 sm:p-6">
@@ -46,7 +46,12 @@ export function PlayerSelector({
             {selectedIds.length} selected{" "}
             {selectedIds.length > 0 && !isValidDoublesCount && (
               <span className="text-[#9C4E12] font-semibold">
-                • Select an even number (at least 4) for doubles
+                • Select at least 4 players for doubles
+              </span>
+            )}
+            {isOddCount && (
+              <span className="text-[#2F5233] font-semibold">
+                • Odd count: Rotating doubles (equal 4 matches each)
               </span>
             )}
           </p>

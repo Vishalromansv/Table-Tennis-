@@ -389,6 +389,13 @@ export default function HomePage() {
                   isShuffling={isShuffling}
                   isAdmin={auth.is_admin}
                   sessionStatus={sessionStatus}
+                  isRotatingOdd={
+                    Boolean(
+                      session &&
+                        session.selected_players.length % 2 === 1 &&
+                        session.teams.length === session.selected_players.length * 2
+                    )
+                  }
                   busy={busy}
                   onReshuffle={handleGenerateTeams}
                   onConfirmSchedule={handleConfirmSchedule}

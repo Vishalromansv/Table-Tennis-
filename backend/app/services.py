@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 from typing import Dict, List, Optional, Tuple
 
 from fastapi import HTTPException, status
@@ -6,7 +6,12 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.models import DailySession, Match, MatchPlayerResult, Player, SessionPlayer, Team, utcnow
-from app.scheduling import generate_balanced_schedule, generate_balanced_teams, pair_key
+from app.scheduling import (
+    generate_balanced_schedule,
+    generate_balanced_teams,
+    generate_odd_rotating_schedule,
+    pair_key,
+)
 from app.schemas import (
     DailySessionOut,
     LeaderboardEntry,
@@ -224,10 +229,10 @@ def generate_teams_for_session(
         .scalars()
         .all()
     )
-    if len(selected_ids) < 4 or len(selected_ids) % 2 != 0:
+    if len(selected_ids) < 4:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Doubles requires an even number of selected players (at least 4).",
+            detail="Select at least 4 players for doubles matches.",
         )
 
     # Gather historical teammate counts from all other sessions
@@ -245,13 +250,45 @@ def generate_teams_for_session(
             key = pair_key(p1, p2)
             teammate_history[key] = teammate_history.get(key, 0) + 1
 
-    generated = generate_balanced_teams(list(selected_ids), teammate_history=teammate_history)
-
     db.query(Match).filter(Match.session_id == session.id).delete()
     db.query(Team).filter(Team.session_id == session.id).delete()
 
-    for team_name, p1, p2 in generated:
-        db.add(Team(session_id=session.id, name=team_name, player1_id=p1, player2_id=p2))
+    base_time = utcnow()
+    if len(selected_ids) % 2 == 0:
+        generated = generate_balanced_teams(list(selected_ids), teammate_history=teammate_history)
+        for idx, (team_name, p1, p2) in enumerate(generated):
+            db.add(
+                Team(
+                    session_id=session.id,
+                    name=team_name,
+                    player1_id=p1,
+                    player2_id=p2,
+                    created_at=base_time + timedelta(milliseconds=idx),
+                )
+            )
+    else:
+        rotating = generate_odd_rotating_schedule(
+            list(selected_ids), teammate_history=teammate_history
+        )
+        for idx, (_m_num, t1_name, t1_p1, t1_p2, t2_name, t2_p1, t2_p2) in enumerate(rotating):
+            db.add(
+                Team(
+                    session_id=session.id,
+                    name=t1_name,
+                    player1_id=t1_p1,
+                    player2_id=t1_p2,
+                    created_at=base_time + timedelta(milliseconds=idx * 2),
+                )
+            )
+            db.add(
+                Team(
+                    session_id=session.id,
+                    name=t2_name,
+                    player1_id=t2_p1,
+                    player2_id=t2_p2,
+                    created_at=base_time + timedelta(milliseconds=idx * 2 + 1),
+                )
+            )
 
     session.status = "teams_generated"
     db.commit()
@@ -271,8 +308,16 @@ def confirm_and_schedule_session(db: Session, target_date: date) -> DailySession
 
     _ensure_no_completed_matches(db, session.id)
 
+    selected_count = db.execute(
+        select(func.count(SessionPlayer.id)).where(SessionPlayer.session_id == session.id)
+    ).scalar_one()
+
     team_ids = (
-        db.execute(select(Team.id).where(Team.session_id == session.id))
+        db.execute(
+            select(Team.id)
+            .where(Team.session_id == session.id)
+            .order_by(Team.created_at.asc())
+        )
         .scalars()
         .all()
     )
@@ -282,7 +327,13 @@ def confirm_and_schedule_session(db: Session, target_date: date) -> DailySession
             detail="Generate at least 2 teams before confirming the match schedule.",
         )
 
-    schedule = generate_balanced_schedule(list(team_ids))
+    if selected_count % 2 == 1 and len(team_ids) == selected_count * 2:
+        schedule = [
+            (i + 1, i + 1, team_ids[i * 2], team_ids[i * 2 + 1])
+            for i in range(len(team_ids) // 2)
+        ]
+    else:
+        schedule = generate_balanced_schedule(list(team_ids))
 
     db.query(Match).filter(Match.session_id == session.id).delete()
     for match_number, round_number, t1_id, t2_id in schedule:

@@ -103,3 +103,94 @@ def generate_balanced_schedule(
         rotation = [rotation[0]] + [rotation[-1]] + rotation[1:-1]
 
     return scheduled
+
+
+def generate_odd_rotating_schedule(
+    player_ids: List[str],
+    teammate_history: Optional[Dict[Tuple[str, str], int]] = None,
+    trials: int = 300,
+) -> List[Tuple[int, str, str, str, str, str, str]]:
+    """
+    For an odd number of players (N >= 5), generate N rotating doubles matches
+    where every player plays exactly 4 matches (1 match = 4 players, 2v2),
+    minimizing repeated teammates and opponents.
+
+    Returns a list of:
+      (match_number, team1_name, t1_p1, t1_p2, team2_name, t2_p1, t2_p2)
+    """
+    n = len(player_ids)
+    if n < 5 or n % 2 == 0:
+        raise ValueError("Rotating doubles requires an odd number of players (at least 5).")
+
+    history = teammate_history or {}
+    # Spread offsets mod N so players don't always sit out in clumps
+    offsets = (0, 1, 2, 4 % n) if n >= 7 else (0, 1, 2, 3)
+
+    best_matches: Optional[List[Tuple[Tuple[str, str], Tuple[str, str]]]] = None
+    best_score = float("inf")
+
+    for _ in range(trials):
+        shuffled = list(player_ids)
+        random.shuffle(shuffled)
+
+        candidate_matches: List[Tuple[Tuple[str, str], Tuple[str, str]]] = []
+        local_teammates: Dict[Tuple[str, str], int] = dict(history)
+        local_opponents: Dict[Tuple[str, str], int] = {}
+        total_score = 0.0
+
+        for i in range(n):
+            group = [shuffled[(i + off) % n] for off in offsets]
+            a, b, c, d = group
+            splits = [
+                ((a, b), (c, d)),
+                ((a, c), (b, d)),
+                ((a, d), (b, c)),
+            ]
+            random.shuffle(splits)
+
+            best_split = splits[0]
+            best_split_score = float("inf")
+            for t1, t2 in splits:
+                tm_pen = (
+                    local_teammates.get(pair_key(*t1), 0) ** 2
+                    + local_teammates.get(pair_key(*t2), 0) ** 2
+                )
+                opp_pen = sum(
+                    local_opponents.get(pair_key(x, y), 0) ** 2
+                    for x in t1
+                    for y in t2
+                )
+                s = tm_pen * 2.0 + opp_pen + random.uniform(0, 0.15)
+                if s < best_split_score:
+                    best_split_score = s
+                    best_split = (t1, t2)
+
+            t1, t2 = best_split
+            candidate_matches.append((t1, t2))
+            total_score += best_split_score
+
+            for team in (t1, t2):
+                k = pair_key(*team)
+                local_teammates[k] = local_teammates.get(k, 0) + 1
+            for x in t1:
+                for y in t2:
+                    k = pair_key(x, y)
+                    local_opponents[k] = local_opponents.get(k, 0) + 1
+
+        if total_score < best_score:
+            best_score = total_score
+            best_matches = candidate_matches
+
+    assert best_matches is not None
+    # Shuffle match order so no player plays all 4 matches consecutively if avoidable
+    random.shuffle(best_matches)
+
+    names = list(TEAM_NAMES)
+    result: List[Tuple[int, str, str, str, str, str, str]] = []
+    for idx, ((p1, p2), (p3, p4)) in enumerate(best_matches, start=1):
+        t1_name = f"{names[(idx * 2 - 2) % len(names)]} (M{idx})"
+        t2_name = f"{names[(idx * 2 - 1) % len(names)]} (M{idx})"
+        result.append((idx, t1_name, p1, p2, t2_name, p3, p4))
+
+    return result
+

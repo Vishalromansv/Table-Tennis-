@@ -212,3 +212,63 @@ def test_full_league_lifecycle_and_leaderboards():
     evan_entry = next(e for e in ol_after["entries"] if e["player_id"] == player_ids[4])
     assert evan_entry["matches_played"] == 2
     assert evan_entry["is_active"] is False
+
+
+def test_odd_players_rotating_doubles_equal_matches():
+    for n_players, session_day in [(5, date(2026, 11, 28)), (7, date(2026, 11, 29))]:
+        player_ids = []
+        for i in range(n_players):
+            r = client.post(
+                "/api/players",
+                json={"name": f"OddPlayer-{n_players}-{i}"},
+                headers=ADMIN_HEADERS,
+            )
+            assert r.status_code == 201
+            player_ids.append(r.json()["id"])
+
+        day_str = session_day.isoformat()
+        r = client.post(
+            "/api/sessions/generate-teams",
+            json={"session_date": day_str, "player_ids": player_ids},
+            headers=ADMIN_HEADERS,
+        )
+        assert r.status_code == 200
+        assert len(r.json()["teams"]) == n_players * 2
+
+        r = client.post(
+            "/api/sessions/confirm-schedule",
+            json={"session_date": day_str},
+            headers=ADMIN_HEADERS,
+        )
+        assert r.status_code == 200
+        matches = r.json()["matches"]
+        assert len(matches) == n_players
+
+        counts = {pid: 0 for pid in player_ids}
+        for m in matches:
+            match_players = [
+                m["team1"]["player1"]["id"],
+                m["team1"]["player2"]["id"],
+                m["team2"]["player1"]["id"],
+                m["team2"]["player2"]["id"],
+            ]
+            # No player appears twice in the same match
+            assert len(set(match_players)) == 4
+            for pid in match_players:
+                counts[pid] += 1
+
+        # Every single player gets an equal number of matches (4 each)
+        assert all(c == 4 for c in counts.values())
+
+        # Record a result on match 1 and check daily leaderboard
+        m1 = matches[0]
+        r = client.post(
+            f"/api/matches/{m1['id']}/result",
+            json={"winner_team_id": m1["team1"]["id"]},
+            headers=ADMIN_HEADERS,
+        )
+        assert r.status_code == 200
+        dl = client.get(f"/api/leaderboards/daily?session_date={day_str}").json()
+        assert len(dl["entries"]) == n_players
+        assert sum(e["total_points"] for e in dl["entries"]) == 0
+
