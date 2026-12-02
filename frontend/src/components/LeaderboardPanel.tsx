@@ -95,7 +95,7 @@ export function LeaderboardPanel({
                 </tr>
               </thead>
               <tbody>
-                {entries.map((entry, idx) => {
+                {entries.map((entry) => {
                   const rankBadge =
                     entry.rank === 1
                       ? "bg-[#E9C46A] text-[#3B2A04]"
@@ -106,11 +106,8 @@ export function LeaderboardPanel({
                       : "bg-[#EFE9DC] text-[#5C6F60]";
 
                   return (
-                    <motion.tr
+                    <tr
                       key={entry.player_id}
-                      initial={{ opacity: 0, y: 8 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      transition={{ delay: idx * 0.03 }}
                       className="clay-card-sm"
                     >
                       <td className="px-4 py-3 rounded-l-2xl">
@@ -177,7 +174,7 @@ export function LeaderboardPanel({
                       <td className="px-4 py-3 rounded-r-2xl text-right text-sm font-bold text-[#1E2E22]">
                         {entry.win_percentage.toFixed(1)}%
                       </td>
-                    </motion.tr>
+                    </tr>
                   );
                 })}
               </tbody>

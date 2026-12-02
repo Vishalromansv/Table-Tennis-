@@ -2,6 +2,7 @@ import { supabase } from "./supabase";
 import type {
   AuthStatus,
   DailySession,
+  DashboardResponse,
   LeaderboardResponse,
   Match,
   Player,
@@ -10,18 +11,39 @@ import type {
 const API_BASE =
   (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/$/, "");
 
+let cachedToken: string | null = null;
+let authListenerInitialized = false;
+
+function initTokenCache() {
+  if (authListenerInitialized || !supabase) return;
+  authListenerInitialized = true;
+  supabase.auth.getSession().then(({ data }) => {
+    cachedToken = data.session?.access_token ?? null;
+  });
+  supabase.auth.onAuthStateChange((_event, session) => {
+    cachedToken = session?.access_token ?? null;
+  });
+}
+
 async function getAuthHeaders(): Promise<Record<string, string>> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
   };
   if (supabase) {
-    const { data } = await supabase.auth.getSession();
-    const token = data.session?.access_token;
-    if (token) {
-      headers["Authorization"] = `Bearer ${token}`;
+    initTokenCache();
+    if (!cachedToken) {
+      const { data } = await supabase.auth.getSession();
+      cachedToken = data.session?.access_token ?? null;
+    }
+    if (cachedToken) {
+      headers["Authorization"] = `Bearer ${cachedToken}`;
     }
   }
   return headers;
+}
+
+export function clearAuthTokenCache() {
+  cachedToken = null;
 }
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -51,6 +73,13 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
+  getDashboard: (sessionDate?: string, sessionId?: string | null) => {
+    const params = new URLSearchParams();
+    if (sessionDate) params.set("session_date", sessionDate);
+    if (sessionId) params.set("session_id", sessionId);
+    const qs = params.toString();
+    return request<DashboardResponse>(`/api/dashboard${qs ? `?${qs}` : ""}`);
+  },
   getAuthStatus: () => request<AuthStatus>("/api/auth/me"),
 
   // Players
@@ -67,26 +96,27 @@ export const api = {
     request<Player>(`/api/players/${id}`, { method: "DELETE" }),
 
   // Daily Sessions
-  getCurrentSession: (sessionDate?: string) =>
-    request<DailySession | null>(
-      `/api/sessions/current${sessionDate ? `?session_date=${sessionDate}` : ""}`
-    ),
-  getSessionHistory: (limit = 14) =>
-    request<DailySession[]>(`/api/sessions/history?limit=${limit}`),
-  selectPlayers: (playerIds: string[], sessionDate?: string) =>
-    request<DailySession>("/api/sessions/select-players", {
-      method: "POST",
-      body: JSON.stringify({ player_ids: playerIds, session_date: sessionDate }),
-    }),
-  generateTeams: (playerIds?: string[], sessionDate?: string) =>
-    request<DailySession>("/api/sessions/generate-teams", {
-      method: "POST",
-      body: JSON.stringify({ player_ids: playerIds, session_date: sessionDate }),
-    }),
-  confirmSchedule: (sessionDate?: string) =>
-    request<DailySession>("/api/sessions/confirm-schedule", {
+  createNewSession: (sessionDate?: string) =>
+    request<DailySession>("/api/sessions/new", {
       method: "POST",
       body: JSON.stringify({ session_date: sessionDate }),
+    }),
+  generateTeams: (playerIds?: string[], sessionDate?: string, sessionId?: string | null) =>
+    request<DailySession>("/api/sessions/generate-teams", {
+      method: "POST",
+      body: JSON.stringify({
+        player_ids: playerIds,
+        session_date: sessionDate,
+        session_id: sessionId || undefined,
+      }),
+    }),
+  confirmSchedule: (sessionDate?: string, sessionId?: string | null) =>
+    request<DailySession>("/api/sessions/confirm-schedule", {
+      method: "POST",
+      body: JSON.stringify({
+        session_date: sessionDate,
+        session_id: sessionId || undefined,
+      }),
     }),
 
   // Matches

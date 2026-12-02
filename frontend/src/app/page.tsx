@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { motion, AnimatePresence } from "framer-motion";
+import { motion } from "framer-motion";
 import {
   LayoutDashboard,
   Swords,
@@ -12,14 +12,16 @@ import {
   CalendarDays,
   RefreshCw,
   AlertCircle,
+  PlusCircle,
 } from "lucide-react";
-import { api } from "@/lib/api";
+import { api, clearAuthTokenCache } from "@/lib/api";
 import { supabase } from "@/lib/supabase";
 import type {
   AuthStatus,
   DailySession,
   LeaderboardEntry,
   Player,
+  SessionSummary,
 } from "@/lib/types";
 import { PlayerSelector } from "@/components/PlayerSelector";
 import { TeamShuffleDeck } from "@/components/TeamShuffleDeck";
@@ -41,6 +43,9 @@ function getTodayIso(): string {
 export default function HomePage() {
   const [activeTab, setActiveTab] = useState<NavTab>("session");
   const [sessionDate, setSessionDate] = useState<string>(getTodayIso);
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [daySessions, setDaySessions] = useState<SessionSummary[]>([]);
+
   const [auth, setAuth] = useState<AuthStatus>({
     authenticated: false,
     is_admin: false,
@@ -52,67 +57,61 @@ export default function HomePage() {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
   const [lbScope, setLbScope] = useState<"daily" | "overall">("daily");
-  const [lbEntries, setLbEntries] = useState<LeaderboardEntry[]>([]);
-  const [lbLoading, setLbLoading] = useState(false);
+  const [dailyLbEntries, setDailyLbEntries] = useState<LeaderboardEntry[]>([]);
+  const [overallLbEntries, setOverallLbEntries] = useState<LeaderboardEntry[]>([]);
+  const [initialLoading, setInitialLoading] = useState(true);
 
   const [isShuffling, setIsShuffling] = useState(false);
   const [busy, setBusy] = useState(false);
   const [busyMatchId, setBusyMatchId] = useState<string | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
 
-  const loadAll = useCallback(async () => {
-    try {
-      setBannerError(null);
-      const [authRes, playersRes, sessionRes] = await Promise.all([
-        api.getAuthStatus(),
-        api.listPlayers(true),
-        api.getCurrentSession(sessionDate),
-      ]);
-      setAuth(authRes);
-      setPlayers(playersRes);
-      setSession(sessionRes);
-      if (sessionRes) {
-        setSelectedIds(sessionRes.selected_players.map((p) => p.id));
-      } else {
-        setSelectedIds([]);
+  const loadDashboard = useCallback(
+    async (overrideSessionId?: string | null) => {
+      try {
+        setBannerError(null);
+        const targetId =
+          overrideSessionId !== undefined ? overrideSessionId : activeSessionId;
+        const data = await api.getDashboard(sessionDate, targetId);
+        setAuth(data.auth);
+        setPlayers(data.players);
+        setSession(data.session);
+        setDaySessions(data.day_sessions);
+        setDailyLbEntries(data.daily_leaderboard.entries);
+        setOverallLbEntries(data.overall_leaderboard.entries);
+        if (data.session) {
+          setActiveSessionId(data.session.id);
+          setSelectedIds(data.session.selected_players.map((p) => p.id));
+        } else {
+          setActiveSessionId(null);
+          setSelectedIds([]);
+        }
+      } catch (err) {
+        setBannerError(
+          err instanceof Error ? err.message : "Failed to connect to league server."
+        );
+      } finally {
+        setInitialLoading(false);
       }
-    } catch (err) {
-      setBannerError(
-        err instanceof Error ? err.message : "Failed to connect to league server."
-      );
-    }
-  }, [sessionDate]);
-
-  const loadLeaderboard = useCallback(async () => {
-    setLbLoading(true);
-    try {
-      const res =
-        lbScope === "daily"
-          ? await api.getDailyLeaderboard(sessionDate)
-          : await api.getOverallLeaderboard();
-      setLbEntries(res.entries);
-    } catch (err) {
-      setBannerError(
-        err instanceof Error ? err.message : "Failed to load leaderboard."
-      );
-    } finally {
-      setLbLoading(false);
-    }
-  }, [lbScope, sessionDate]);
+    },
+    [sessionDate, activeSessionId]
+  );
 
   useEffect(() => {
-    loadAll();
-  }, [loadAll]);
+    loadDashboard();
+  }, [loadDashboard]);
 
-  useEffect(() => {
-    loadLeaderboard();
-  }, [loadLeaderboard]);
+  const handleDateChange = (newDate: string) => {
+    setActiveSessionId(null);
+    setSessionDate(newDate);
+  };
 
   const handleSignOut = async () => {
     if (supabase) {
       await supabase.auth.signOut();
     }
-    await loadAll();
+    clearAuthTokenCache();
+    await loadDashboard();
   };
 
   const handleTogglePlayer = (id: string) => {
@@ -121,17 +120,36 @@ export default function HomePage() {
     );
   };
 
+  const handleStartNewTournament = async () => {
+    setBusy(true);
+    setBannerError(null);
+    try {
+      const created = await api.createNewSession(sessionDate);
+      setActiveSessionId(created.id);
+      setSession(created);
+      setSelectedIds([]);
+      setActiveTab("session");
+      await loadDashboard(created.id);
+    } catch (err) {
+      setBannerError(
+        err instanceof Error ? err.message : "Failed to start new tournament."
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleGenerateTeams = async () => {
     setBusy(true);
     setIsShuffling(true);
     setBannerError(null);
     try {
-      // Let the attractive shuffle animation play smoothly
       const [updated] = await Promise.all([
-        api.generateTeams(selectedIds, sessionDate),
-        new Promise((resolve) => setTimeout(resolve, 900)),
+        api.generateTeams(selectedIds, sessionDate, activeSessionId),
+        new Promise((resolve) => setTimeout(resolve, 550)),
       ]);
       setSession(updated);
+      setActiveSessionId(updated.id);
     } catch (err) {
       setBannerError(
         err instanceof Error ? err.message : "Failed to generate teams."
@@ -146,7 +164,7 @@ export default function HomePage() {
     setBusy(true);
     setBannerError(null);
     try {
-      const updated = await api.confirmSchedule(sessionDate);
+      const updated = await api.confirmSchedule(sessionDate, activeSessionId);
       setSession(updated);
       setActiveTab("matches");
     } catch (err) {
@@ -167,7 +185,7 @@ export default function HomePage() {
     setBannerError(null);
     try {
       await api.submitMatchResult(matchId, winnerTeamId, isCorrection);
-      await Promise.all([loadAll(), loadLeaderboard()]);
+      await loadDashboard(activeSessionId);
     } catch (err) {
       setBannerError(
         err instanceof Error ? err.message : "Failed to submit match result."
@@ -185,6 +203,10 @@ export default function HomePage() {
   ];
 
   const sessionStatus = session?.status || "draft";
+  const canStartNewTournament =
+    auth.is_admin &&
+    session !== null &&
+    (session.status === "completed" || session.status === "active");
 
   return (
     <div className="min-h-screen flex flex-col md:flex-row pb-24 md:pb-8">
@@ -237,7 +259,7 @@ export default function HomePage() {
               <input
                 type="date"
                 value={sessionDate}
-                onChange={(e) => setSessionDate(e.target.value)}
+                onChange={(e) => handleDateChange(e.target.value)}
                 className="w-full bg-white/75 rounded-xl px-3 py-1.5 text-xs font-bold text-[#1E2E22] outline-none"
               />
             </div>
@@ -278,7 +300,7 @@ export default function HomePage() {
 
       {/* Main Content */}
       <main className="flex-1 md:pl-72">
-        <div className="max-w-6xl mx-auto p-4 sm:p-6 lg:p-8 space-y-6">
+        <div className="max-w-6xl mx-auto p-4 sm:p-6 lg:p-8 space-y-5">
           {/* Mobile Header */}
           <div className="flex md:hidden items-center justify-between gap-2 clay-card-sm p-3.5">
             <div className="flex items-center gap-2.5">
@@ -290,7 +312,7 @@ export default function HomePage() {
                 <input
                   type="date"
                   value={sessionDate}
-                  onChange={(e) => setSessionDate(e.target.value)}
+                  onChange={(e) => handleDateChange(e.target.value)}
                   className="text-[11px] font-bold text-[#5C6F60] bg-transparent outline-none"
                 />
               </div>
@@ -327,25 +349,63 @@ export default function HomePage() {
                 {activeTab === "players" && "Players & Roster"}
               </h2>
               <p className="text-xs sm:text-sm text-[#5C6F60]">
-                {sessionDate} • Status:{" "}
+                {sessionDate}
+                {session ? ` • Tournament #${session.session_number}` : ""} • Status:{" "}
                 <span className="font-bold capitalize text-[#2F5233]">
                   {sessionStatus.replace("_", " ")}
                 </span>
               </p>
             </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                loadAll();
-                loadLeaderboard();
-              }}
-              className="clay-btn-neutral px-3.5 py-2 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              Refresh
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {canStartNewTournament && (
+                <motion.button
+                  whileTap={{ scale: 0.97 }}
+                  disabled={busy}
+                  type="button"
+                  onClick={handleStartNewTournament}
+                  className="clay-btn-orange px-3.5 py-2 text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <PlusCircle className="w-3.5 h-3.5" />
+                  New Tournament
+                </motion.button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => loadDashboard(activeSessionId)}
+                className="clay-btn-neutral px-3.5 py-2 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Refresh
+              </button>
+            </div>
           </div>
+
+          {/* Multiple Tournaments Switcher for the Day */}
+          {daySessions.length > 1 && (activeTab === "session" || activeTab === "matches") && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-bold text-[#5C6F60]">Today&apos;s Tournaments:</span>
+              {daySessions.map((s) => {
+                const isCurrent = s.id === session?.id;
+                return (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveSessionId(s.id);
+                      loadDashboard(s.id);
+                    }}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                      isCurrent ? "clay-btn-primary" : "clay-btn-neutral"
+                    }`}
+                  >
+                    #{s.session_number} ({s.status.replace("_", " ")})
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           {bannerError && (
             <div className="clay-card-sm p-3.5 bg-[#FAD4B4]/50 border border-[#F4A261] flex items-center gap-2.5 text-xs sm:text-sm font-semibold text-[#7C3A0B]">
@@ -361,15 +421,14 @@ export default function HomePage() {
             </div>
           )}
 
-          <AnimatePresence mode="wait">
+          <motion.div
+            key={activeTab}
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.14 }}
+          >
             {activeTab === "session" && (
-              <motion.div
-                key="tab-session"
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -6 }}
-                className="space-y-6"
-              >
+              <div className="space-y-6">
                 <PlayerSelector
                   players={players}
                   selectedIds={selectedIds}
@@ -400,68 +459,47 @@ export default function HomePage() {
                   onReshuffle={handleGenerateTeams}
                   onConfirmSchedule={handleConfirmSchedule}
                 />
-              </motion.div>
+              </div>
             )}
 
             {activeTab === "matches" && (
-              <motion.div
-                key="tab-matches"
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -6 }}
-              >
-                <MatchesBoard
-                  matches={session?.matches || []}
-                  isAdmin={auth.is_admin}
-                  busyMatchId={busyMatchId}
-                  onSubmitResult={handleSubmitResult}
-                />
-              </motion.div>
+              <MatchesBoard
+                matches={session?.matches || []}
+                isAdmin={auth.is_admin}
+                busyMatchId={busyMatchId}
+                onSubmitResult={handleSubmitResult}
+              />
             )}
 
             {activeTab === "leaderboard" && (
-              <motion.div
-                key="tab-leaderboard"
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -6 }}
-              >
-                <LeaderboardPanel
-                  scope={lbScope}
-                  onScopeChange={setLbScope}
-                  entries={lbEntries}
-                  sessionDate={sessionDate}
-                  loading={lbLoading}
-                />
-              </motion.div>
+              <LeaderboardPanel
+                scope={lbScope}
+                onScopeChange={setLbScope}
+                entries={lbScope === "daily" ? dailyLbEntries : overallLbEntries}
+                sessionDate={sessionDate}
+                loading={initialLoading}
+              />
             )}
 
             {activeTab === "players" && (
-              <motion.div
-                key="tab-players"
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -6 }}
-              >
-                <PlayersManager
-                  players={players}
-                  isAdmin={auth.is_admin}
-                  onAddPlayer={async (data) => {
-                    await api.createPlayer(data);
-                    await Promise.all([loadAll(), loadLeaderboard()]);
-                  }}
-                  onUpdatePlayer={async (id, data) => {
-                    await api.updatePlayer(id, data);
-                    await Promise.all([loadAll(), loadLeaderboard()]);
-                  }}
-                  onDeactivatePlayer={async (id) => {
-                    await api.deactivatePlayer(id);
-                    await Promise.all([loadAll(), loadLeaderboard()]);
-                  }}
-                />
-              </motion.div>
+              <PlayersManager
+                players={players}
+                isAdmin={auth.is_admin}
+                onAddPlayer={async (data) => {
+                  await api.createPlayer(data);
+                  await loadDashboard(activeSessionId);
+                }}
+                onUpdatePlayer={async (id, data) => {
+                  await api.updatePlayer(id, data);
+                  await loadDashboard(activeSessionId);
+                }}
+                onDeactivatePlayer={async (id) => {
+                  await api.deactivatePlayer(id);
+                  await loadDashboard(activeSessionId);
+                }}
+              />
             )}
-          </AnimatePresence>
+          </motion.div>
         </div>
       </main>
 
@@ -488,7 +526,7 @@ export default function HomePage() {
       <AdminAuthModal
         open={authModalOpen}
         onClose={() => setAuthModalOpen(false)}
-        onSuccess={loadAll}
+        onSuccess={() => loadDashboard(activeSessionId)}
       />
     </div>
   );

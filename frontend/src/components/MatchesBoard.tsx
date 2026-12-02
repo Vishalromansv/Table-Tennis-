@@ -114,7 +114,7 @@ export function MatchesBoard({
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {matches.map((match, idx) => {
+        {matches.map((match) => {
           const isCompleted = match.status === "completed";
           const isCorrecting = correctingId === match.id;
           const isBusy = busyMatchId === match.id;
@@ -122,9 +122,9 @@ export function MatchesBoard({
           return (
             <motion.div
               key={match.id}
-              initial={{ opacity: 0, y: 12 }}
+              initial={{ opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: idx * 0.04 }}
+              transition={{ duration: 0.16 }}
               className="clay-card-sm p-4 flex flex-col gap-3"
             >
               <div className="flex items-center justify-between">

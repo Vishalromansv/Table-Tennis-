@@ -47,10 +47,12 @@ class DailySession(Base):
             "status IN ('draft', 'teams_generated', 'active', 'completed')",
             name="ck_daily_sessions_status",
         ),
+        UniqueConstraint("session_date", "session_number", name="uq_session_date_number"),
     )
 
     id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True, default=new_uuid)
-    session_date: Mapped[date] = mapped_column(Date, nullable=False, unique=True)
+    session_date: Mapped[date] = mapped_column(Date, nullable=False)
+    session_number: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="draft")
     created_by: Mapped[Optional[str]] = mapped_column(Uuid(as_uuid=False), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)

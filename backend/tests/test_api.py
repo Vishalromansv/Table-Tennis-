@@ -272,3 +272,66 @@ def test_odd_players_rotating_doubles_equal_matches():
         assert len(dl["entries"]) == n_players
         assert sum(e["total_points"] for e in dl["entries"]) == 0
 
+
+def test_multiple_tournaments_same_day_and_dashboard():
+    player_ids = []
+    for i in range(4):
+        r = client.post("/api/players", json={"name": f"MultiP-{i}"}, headers=ADMIN_HEADERS)
+        assert r.status_code == 201
+        player_ids.append(r.json()["id"])
+
+    day_str = date(2026, 12, 2).isoformat()
+
+    # Tournament 1
+    r = client.post(
+        "/api/sessions/generate-teams",
+        json={"session_date": day_str, "player_ids": player_ids},
+        headers=ADMIN_HEADERS,
+    )
+    assert r.status_code == 200
+    assert r.json()["session_number"] == 1
+    s1 = client.post(
+        "/api/sessions/confirm-schedule",
+        json={"session_date": day_str},
+        headers=ADMIN_HEADERS,
+    ).json()
+    m1 = s1["matches"][0]
+    client.post(
+        f"/api/matches/{m1['id']}/result",
+        json={"winner_team_id": m1["team1"]["id"]},
+        headers=ADMIN_HEADERS,
+    )
+
+    # Start Tournament 2 on the same day
+    s2_new = client.post(
+        "/api/sessions/new",
+        json={"session_date": day_str},
+        headers=ADMIN_HEADERS,
+    )
+    assert s2_new.status_code == 201
+    s2_id = s2_new.json()["id"]
+    assert s2_new.json()["session_number"] == 2
+
+    client.post(
+        "/api/sessions/generate-teams",
+        json={"session_date": day_str, "session_id": s2_id, "player_ids": player_ids},
+        headers=ADMIN_HEADERS,
+    )
+    s2 = client.post(
+        "/api/sessions/confirm-schedule",
+        json={"session_date": day_str, "session_id": s2_id},
+        headers=ADMIN_HEADERS,
+    ).json()
+    m2 = s2["matches"][0]
+    client.post(
+        f"/api/matches/{m2['id']}/result",
+        json={"winner_team_id": m2["team1"]["id"]},
+        headers=ADMIN_HEADERS,
+    )
+
+    # Combined dashboard returns both day_sessions and aggregated daily leaderboard (2 matches each)
+    dash = client.get(f"/api/dashboard?session_date={day_str}").json()
+    assert len(dash["day_sessions"]) == 2
+    assert all(e["matches_played"] == 2 for e in dash["daily_leaderboard"]["entries"])
+
+

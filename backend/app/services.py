@@ -13,13 +13,16 @@ from app.scheduling import (
     pair_key,
 )
 from app.schemas import (
+    AuthStatusOut,
     DailySessionOut,
+    DashboardOut,
     LeaderboardEntry,
     LeaderboardResponse,
     MatchOut,
     PlayerCreate,
     PlayerOut,
     PlayerUpdate,
+    SessionSummaryOut,
     TeamOut,
 )
 
@@ -64,6 +67,7 @@ def _session_to_out(db: Session, session: DailySession) -> DailySessionOut:
     return DailySessionOut(
         id=session.id,
         session_date=session.session_date,
+        session_number=session.session_number,
         status=session.status,
         selected_players=[PlayerOut.model_validate(p) for p in session_players],
         teams=[TeamOut.model_validate(t) for t in teams],
@@ -121,10 +125,62 @@ def deactivate_player(db: Session, player_id: str) -> PlayerOut:
     return PlayerOut.model_validate(player)
 
 
-def get_session_by_date(db: Session, target_date: date) -> Optional[DailySessionOut]:
-    session = db.execute(
-        select(DailySession).where(DailySession.session_date == target_date)
-    ).scalar_one_or_none()
+def _resolve_session(
+    db: Session, target_date: date, session_id: Optional[str] = None
+) -> Optional[DailySession]:
+    if session_id:
+        session = db.get(DailySession, session_id)
+        if not session:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found.")
+        return session
+    return (
+        db.execute(
+            select(DailySession)
+            .where(DailySession.session_date == target_date)
+            .order_by(DailySession.session_number.desc())
+            .limit(1)
+        )
+        .scalar_one_or_none()
+    )
+
+
+def list_day_sessions(db: Session, target_date: date) -> List[SessionSummaryOut]:
+    sessions = (
+        db.execute(
+            select(DailySession)
+            .where(DailySession.session_date == target_date)
+            .order_by(DailySession.session_number.asc())
+        )
+        .scalars()
+        .all()
+    )
+    return [SessionSummaryOut.model_validate(s) for s in sessions]
+
+
+def create_new_session(
+    db: Session, target_date: date, user_id: Optional[str]
+) -> DailySessionOut:
+    max_num = db.execute(
+        select(func.coalesce(func.max(DailySession.session_number), 0)).where(
+            DailySession.session_date == target_date
+        )
+    ).scalar_one()
+    session = DailySession(
+        session_date=target_date,
+        session_number=max_num + 1,
+        status="draft",
+        created_by=user_id,
+    )
+    db.add(session)
+    db.commit()
+    db.refresh(session)
+    return _session_to_out(db, session)
+
+
+def get_session_by_date(
+    db: Session, target_date: date, session_id: Optional[str] = None
+) -> Optional[DailySessionOut]:
+    session = _resolve_session(db, target_date, session_id=session_id)
     if not session:
         return None
     return _session_to_out(db, session)
@@ -133,7 +189,9 @@ def get_session_by_date(db: Session, target_date: date) -> Optional[DailySession
 def list_recent_sessions(db: Session, limit: int = 14) -> List[DailySessionOut]:
     sessions = (
         db.execute(
-            select(DailySession).order_by(DailySession.session_date.desc()).limit(limit)
+            select(DailySession)
+            .order_by(DailySession.session_date.desc(), DailySession.session_number.desc())
+            .limit(limit)
         )
         .scalars()
         .all()
@@ -141,12 +199,27 @@ def list_recent_sessions(db: Session, limit: int = 14) -> List[DailySessionOut]:
     return [_session_to_out(db, s) for s in sessions]
 
 
-def _get_or_create_session(db: Session, target_date: date, user_id: Optional[str]) -> DailySession:
-    session = db.execute(
-        select(DailySession).where(DailySession.session_date == target_date)
-    ).scalar_one_or_none()
+def _get_or_create_session(
+    db: Session, target_date: date, user_id: Optional[str], session_id: Optional[str] = None
+) -> DailySession:
+    session = _resolve_session(db, target_date, session_id=session_id)
     if session is None:
-        session = DailySession(session_date=target_date, status="draft", created_by=user_id)
+        session = DailySession(
+            session_date=target_date,
+            session_number=1,
+            status="draft",
+            created_by=user_id,
+        )
+        db.add(session)
+        db.flush()
+    elif session_id is None and session.status == "completed":
+        # Auto-start next tournament of the day if the previous one finished
+        session = DailySession(
+            session_date=target_date,
+            session_number=session.session_number + 1,
+            status="draft",
+            created_by=user_id,
+        )
         db.add(session)
         db.flush()
     return session
@@ -166,7 +239,11 @@ def _ensure_no_completed_matches(db: Session, session_id: str) -> None:
 
 
 def select_players_for_session(
-    db: Session, target_date: date, player_ids: List[str], user_id: Optional[str]
+    db: Session,
+    target_date: date,
+    player_ids: List[str],
+    user_id: Optional[str],
+    session_id: Optional[str] = None,
 ) -> DailySessionOut:
     unique_ids = list(dict.fromkeys(player_ids))
     if len(unique_ids) < 4:
@@ -186,7 +263,7 @@ def select_players_for_session(
             detail="One or more selected players were not found or are inactive.",
         )
 
-    session = _get_or_create_session(db, target_date, user_id)
+    session = _get_or_create_session(db, target_date, user_id, session_id=session_id)
     _ensure_no_completed_matches(db, session.id)
 
     db.query(Match).filter(Match.session_id == session.id).delete()
@@ -207,13 +284,16 @@ def generate_teams_for_session(
     target_date: date,
     player_ids_override: Optional[List[str]],
     user_id: Optional[str],
+    session_id: Optional[str] = None,
 ) -> DailySessionOut:
     if player_ids_override is not None:
-        select_players_for_session(db, target_date, player_ids_override, user_id)
+        out = select_players_for_session(
+            db, target_date, player_ids_override, user_id, session_id=session_id
+        )
+        session = db.get(DailySession, out.id)
+    else:
+        session = _resolve_session(db, target_date, session_id=session_id)
 
-    session = db.execute(
-        select(DailySession).where(DailySession.session_date == target_date)
-    ).scalar_one_or_none()
     if not session:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -296,10 +376,10 @@ def generate_teams_for_session(
     return _session_to_out(db, session)
 
 
-def confirm_and_schedule_session(db: Session, target_date: date) -> DailySessionOut:
-    session = db.execute(
-        select(DailySession).where(DailySession.session_date == target_date)
-    ).scalar_one_or_none()
+def confirm_and_schedule_session(
+    db: Session, target_date: date, session_id: Optional[str] = None
+) -> DailySessionOut:
+    session = _resolve_session(db, target_date, session_id=session_id)
     if not session:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -430,24 +510,31 @@ def get_leaderboard(
 
     if scope == "daily":
         effective_date = target_date or date.today()
-        session = db.execute(
-            select(DailySession).where(DailySession.session_date == effective_date)
-        ).scalar_one_or_none()
-        if not session:
+        day_session_ids = (
+            db.execute(
+                select(DailySession.id).where(DailySession.session_date == effective_date)
+            )
+            .scalars()
+            .all()
+        )
+        if not day_session_ids:
             return LeaderboardResponse(scope="daily", session_date=effective_date, entries=[])
 
         participants = (
             db.execute(
                 select(Player)
                 .join(SessionPlayer, SessionPlayer.player_id == Player.id)
-                .where(SessionPlayer.session_id == session.id)
+                .where(SessionPlayer.session_id.in_(day_session_ids))
+                .distinct()
             )
             .scalars()
             .all()
         )
         results = (
             db.execute(
-                select(MatchPlayerResult).where(MatchPlayerResult.session_id == session.id)
+                select(MatchPlayerResult).where(
+                    MatchPlayerResult.session_id.in_(day_session_ids)
+                )
             )
             .scalars()
             .all()
@@ -531,3 +618,24 @@ def _build_ranked_entries(
         entry.rank = idx
 
     return raw_entries
+
+
+def get_dashboard(
+    db: Session,
+    target_date: date,
+    session_id: Optional[str],
+    auth_status: AuthStatusOut,
+) -> DashboardOut:
+    players = list_players(db, include_inactive=True)
+    day_sessions = list_day_sessions(db, target_date)
+    session = get_session_by_date(db, target_date, session_id=session_id)
+    daily_lb = get_leaderboard(db, scope="daily", target_date=target_date)
+    overall_lb = get_leaderboard(db, scope="overall")
+    return DashboardOut(
+        auth=auth_status,
+        players=players,
+        session=session,
+        day_sessions=day_sessions,
+        daily_leaderboard=daily_lb,
+        overall_leaderboard=overall_lb,
+    )

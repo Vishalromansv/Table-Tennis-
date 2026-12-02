@@ -4,6 +4,7 @@ from typing import List, Optional
 
 from fastapi import Depends, FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
 
 from app import services
@@ -14,9 +15,11 @@ from app.schemas import (
     AuthStatusOut,
     ConfirmScheduleRequest,
     DailySessionOut,
+    DashboardOut,
     GenerateTeamsRequest,
     LeaderboardResponse,
     MatchOut,
+    NewSessionRequest,
     PlayerCreate,
     PlayerOut,
     PlayerUpdate,
@@ -25,9 +28,33 @@ from app.schemas import (
 )
 
 
+def _migrate_sqlite_if_needed() -> None:
+    if not str(engine.url).startswith("sqlite"):
+        return
+    insp = inspect(engine)
+    if "daily_sessions" not in insp.get_table_names():
+        return
+    cols = {c["name"] for c in insp.get_columns("daily_sessions")}
+    if "session_number" in cols:
+        return
+    with engine.begin() as conn:
+        conn.execute(text("PRAGMA foreign_keys=OFF"))
+        conn.execute(text("ALTER TABLE daily_sessions RENAME TO daily_sessions_old"))
+        Base.metadata.tables["daily_sessions"].create(bind=conn)
+        conn.execute(
+            text(
+                "INSERT INTO daily_sessions (id, session_date, session_number, status, created_by, created_at, updated_at) "
+                "SELECT id, session_date, 1, status, created_by, created_at, updated_at FROM daily_sessions_old"
+            )
+        )
+        conn.execute(text("DROP TABLE daily_sessions_old"))
+        conn.execute(text("PRAGMA foreign_keys=ON"))
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     Base.metadata.create_all(bind=engine)
+    _migrate_sqlite_if_needed()
     yield
 
 
@@ -63,6 +90,31 @@ def get_auth_status(user: Optional[AuthUser] = Depends(get_optional_user)):
         is_admin=user.is_admin,
         email=user.email,
         user_id=user.user_id,
+    )
+
+
+@app.get("/api/dashboard", response_model=DashboardOut)
+def get_dashboard(
+    session_date: Optional[date] = Query(default=None),
+    session_id: Optional[str] = Query(default=None),
+    user: Optional[AuthUser] = Depends(get_optional_user),
+    db: Session = Depends(get_db),
+):
+    auth_status = (
+        AuthStatusOut(authenticated=False, is_admin=False)
+        if user is None
+        else AuthStatusOut(
+            authenticated=True,
+            is_admin=user.is_admin,
+            email=user.email,
+            user_id=user.user_id,
+        )
+    )
+    return services.get_dashboard(
+        db,
+        target_date=session_date or date.today(),
+        session_id=session_id,
+        auth_status=auth_status,
     )
 
 
@@ -107,9 +159,25 @@ def deactivate_player(
 @app.get("/api/sessions/current", response_model=Optional[DailySessionOut])
 def get_current_session(
     session_date: Optional[date] = Query(default=None),
+    session_id: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
 ):
-    return services.get_session_by_date(db, session_date or date.today())
+    return services.get_session_by_date(
+        db, session_date or date.today(), session_id=session_id
+    )
+
+
+@app.post("/api/sessions/new", response_model=DailySessionOut, status_code=201)
+def create_new_session(
+    payload: NewSessionRequest,
+    db: Session = Depends(get_db),
+    admin: AuthUser = Depends(require_admin),
+):
+    return services.create_new_session(
+        db,
+        target_date=payload.session_date or date.today(),
+        user_id=admin.user_id,
+    )
 
 
 @app.get("/api/sessions/history", response_model=List[DailySessionOut])
@@ -131,6 +199,7 @@ def select_players(
         target_date=payload.session_date or date.today(),
         player_ids=payload.player_ids,
         user_id=admin.user_id,
+        session_id=payload.session_id,
     )
 
 
@@ -145,6 +214,7 @@ def generate_teams(
         target_date=payload.session_date or date.today(),
         player_ids_override=payload.player_ids,
         user_id=admin.user_id,
+        session_id=payload.session_id,
     )
 
 
@@ -157,6 +227,7 @@ def confirm_schedule(
     return services.confirm_and_schedule_session(
         db,
         target_date=payload.session_date or date.today(),
+        session_id=payload.session_id,
     )
 
 

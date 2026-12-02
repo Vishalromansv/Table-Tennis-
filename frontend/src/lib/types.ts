@@ -28,9 +28,17 @@ export interface Match {
   played_at?: string | null;
 }
 
+export interface SessionSummary {
+  id: string;
+  session_date: string;
+  session_number: number;
+  status: "draft" | "teams_generated" | "active" | "completed";
+}
+
 export interface DailySession {
   id: string;
   session_date: string;
+  session_number: number;
   status: "draft" | "teams_generated" | "active" | "completed";
   selected_players: Player[];
   teams: Team[];
@@ -62,4 +70,13 @@ export interface AuthStatus {
   is_admin: boolean;
   email?: string | null;
   user_id?: string | null;
+}
+
+export interface DashboardResponse {
+  auth: AuthStatus;
+  players: Player[];
+  session: DailySession | null;
+  day_sessions: SessionSummary[];
+  daily_leaderboard: LeaderboardResponse;
+  overall_leaderboard: LeaderboardResponse;
 }

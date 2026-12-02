@@ -15,14 +15,16 @@ CREATE TABLE IF NOT EXISTS public.players (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- 2. Daily sessions table (one session per date)
+-- 2. Daily sessions table (supports multiple sessions/tournaments per date)
 CREATE TABLE IF NOT EXISTS public.daily_sessions (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    session_date DATE NOT NULL UNIQUE,
+    session_date DATE NOT NULL,
+    session_number INTEGER NOT NULL DEFAULT 1,
     status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'teams_generated', 'active', 'completed')),
     created_by UUID,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (session_date, session_number)
 );
 
 -- 3. Players selected for a specific daily session

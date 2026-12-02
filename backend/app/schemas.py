@@ -54,9 +54,19 @@ class MatchOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class SessionSummaryOut(BaseModel):
+    id: str
+    session_date: date
+    session_number: int
+    status: str
+
+    model_config = {"from_attributes": True}
+
+
 class DailySessionOut(BaseModel):
     id: str
     session_date: date
+    session_number: int = 1
     status: str
     selected_players: List[PlayerOut]
     teams: List[TeamOut]
@@ -65,15 +75,22 @@ class DailySessionOut(BaseModel):
 
 class SelectPlayersRequest(BaseModel):
     session_date: Optional[date] = None
+    session_id: Optional[str] = None
     player_ids: List[str] = Field(..., min_length=4)
 
 
 class GenerateTeamsRequest(BaseModel):
     session_date: Optional[date] = None
+    session_id: Optional[str] = None
     player_ids: Optional[List[str]] = None
 
 
 class ConfirmScheduleRequest(BaseModel):
+    session_date: Optional[date] = None
+    session_id: Optional[str] = None
+
+
+class NewSessionRequest(BaseModel):
     session_date: Optional[date] = None
 
 
@@ -107,3 +124,12 @@ class AuthStatusOut(BaseModel):
     is_admin: bool
     email: Optional[str] = None
     user_id: Optional[str] = None
+
+
+class DashboardOut(BaseModel):
+    auth: AuthStatusOut
+    players: List[PlayerOut]
+    session: Optional[DailySessionOut] = None
+    day_sessions: List[SessionSummaryOut] = []
+    daily_leaderboard: LeaderboardResponse
+    overall_leaderboard: LeaderboardResponse
